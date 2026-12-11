@@ -5,7 +5,7 @@
 [![CRAN last week downloads](http://cranlogs.r-pkg.org/badges/last-week/PAMpal?color=red)](https://cran.r-project.org/package=PAMpal)
 [![CRAN last month downloads](http://cranlogs.r-pkg.org/badges/PAMpal?color=red)](https://cran.r-project.org/package=PAMpal)
 [![CRAN total downloads](http://cranlogs.r-pkg.org/badges/grand-total/PAMpal?color=red)](https://cran.r-project.org/package=PAMpal)
-[![DOI](https://zenodo.org/badge/295535985.svg)](https://zenodo.org/badge/latestdoi/295535985)
+[![DOI](https://zenodo.org/badge/295535985.svg)](https://doi.org/10.5281/zenodo.8008182)
 <!-- badges: end -->
 
 # PAMpal
