@@ -376,6 +376,321 @@ getClipData <- function(x, buffer = c(0, 0.1), mode=c('event', 'detection'),
     invisible(result)
 }
 
+getMatchingClips <- function(times, 
+                             wav, 
+                             buffer=c(0, 0), 
+                             channel=1,
+                             fillZeroes=FALSE, 
+                             fixLength=FALSE,
+                             FUN=NULL,
+                             toWaveMC=FALSE,
+                             fileFormat=NULL,
+                             dateFormat=NULL,
+                             name='time', 
+                             progress=TRUE,
+                             ...) {
+    # if wav is not wavmap, make wavmap
+    # times is list start=, end=
+    if(length(buffer) == 1) {
+        buffer <- buffer * c(-1, 1)
+    }
+    if(is.null(FUN)) {
+        if(isTRUE(toWaveMC)) {
+            FUN <- function(wav, ...) {
+                bit <- wav$bits
+                sr <- wav$rate
+                wav <- unclass(wav)
+                if(!is.null(dim(wav))) {
+                    wav <- t(wav)
+                }
+                dim <- dim(wav)
+                wav <- as.integer(wav * 2^(bit-1))
+                dim(wav) <- dim
+                WaveMC(data=wav, samp.rate=sr, bit=bit)
+                
+            }
+        } else {
+            FUN <- function(wav, ...) wav
+        }
+    }
+    # setup warning storage
+    noMatch <- character(0)
+    multMatch <- character(0)
+    nonConsec <- character(0)
+    fileDNE <- character(0)
+    noChan <- character(0)
+    allBefore <- character(0)
+    allAfter <- character(0)
+    result <- character(0)
+    on.exit({
+        if(length(noMatch) > 0) {
+            warning('Could not find matching wav files for ', name, ' ', printN(noMatch, 6), call.=FALSE)
+        }
+        if(length(multMatch) > 0) {
+            warning(oneUpper(name), ' ', printN(multMatch, 6),
+                    ' matched more than 1 possible wav file, could not get clip.', call.=FALSE)
+        }
+        if(length(nonConsec) > 0) {
+            if(fillZeroes) {
+                # warning(oneUpper(mode), ' ', printN(nonConsec, 6),
+                # ' spanned non-consecutive wav files, clip has been zero-filled.', call.=FALSE)
+            } else {
+                warning(oneUpper(name), ' ', printN(nonConsec, 6),
+                        ' spanned two non-consecutive wav files, could not get clip.', call.=FALSE)
+            }
+        }
+        if(length(fileDNE) > 0) {
+            warning('Wav files for ', name, ' ', printN(fileDNE, 6), ' could not be found on disk.',
+                    ' Function "updateFiles" can help relocate files that have moved.', call. = FALSE)
+        }
+        if(length(noChan) > 0) {
+            warning('Wav files for ', name, ' ', printN(noChan, 6),
+                    ' did not have the desired channels.', call.=FALSE)
+        }
+        if(length(allBefore) > 0) {
+            warning('All wav files ended before ', name, ' ', printN(allBefore, 6), call.=FALSE)
+        }
+        if(length(allAfter) > 0) {
+            warning('All wav files started after ', name, ' ', printN(allAfter, 6), call.=FALSE)
+        }
+    })
+    if(is.data.frame(wav) &&
+       all(c('start', 'end', 'length', 'sr') %in% names(wav))) {
+        wavMap <- wav
+        wavMap <- checkConsecutive(wavMap)
+        wavMap <- arrange(wavMap, .data$start)
+    }
+    if(is.character(wav) &&
+       length(wav) == 1 &&
+       dir.exists(wav)) {
+        wav <- list.files(wav, pattern='wav$', full.names=TRUE, recursive=FALSE)
+    }
+    if(is.character(wav)) {
+        wavMap <- wavsToRanges(wav, fileFormat=fileFormat, dateFormat=dateFormat)
+        if(is.null(wavMap) ||
+           nrow(wavMap) == 0) {
+            return(NULL)
+        }
+        wavMap <- checkConsecutive(wavMap)
+        wavMap <- arrange(wavMap, .data$start)
+    }
+    if(!'numStart' %in% names(wavMap)) {
+        wavMap$numStart <- as.numeric(wavMap$start)
+    }
+    if(!'numEnd' %in% names(wavMap)) {
+        wavMap$numEnd <- as.numeric(wavMap$end)
+    }
+    mapMin <- min(wavMap$start)
+    mapMax <- max(wavMap$end)
+    if(is.null(names(times))) {
+        names(times) <- seq_along(times)
+    }
+    allResult <- vector('list', length = length(times))
+    names(allResult) <- names(times)
+    if(progress) {
+        cat('Getting wav clips...\n', sep='')
+        pb <- txtProgressBar(min=0, max=length(allResult), style = 3)
+    }
+    for(i in seq_along(allResult)) {
+        if(fixLength) {
+            times[[i]]$end <- times[[i]]$start
+        }
+        timeRange <- c(times[[i]]$start, times[[i]]$end) + buffer
+        # these are for times where desired start/end is outside of wav
+        if(fillZeroes) {
+            zeroBuff <- c(0,0)
+        }
+        if(timeRange[1] > mapMax) {
+            allBefore <- c(allBefore, names(allResult)[1])
+            if(progress) {
+                setTxtProgressBar(pb, value=i)
+            }
+            next
+        }
+        if(timeRange[2] < mapMin) {
+            allAfter <- c(allAfter, names(allResult)[1])
+            if(progress) {
+                setTxtProgressBar(pb, value=i)
+            }
+            next
+        }
+        # for start and end check if in range. if we buffered, try undoing that first.
+        # so like if buffer put us before first file, start and beginning of first file instead.
+        startIx <- checkIn(timeRange[1], wavMap)
+        if(length(startIx) > 1) {
+            if(length(startIx) == 2 &&
+               diff(startIx) == 1 &&
+               wavMap$timeDiff[startIx[2]] < 0) {
+                startIx <- startIx[1]
+            } else {
+                multMatch <- c(multMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+        }
+        # if cant match, try undoing buffer then match
+        if(is.na(startIx)) {
+            # startIx <- checkIn(timeRange[1] - buffer[1], wavMap)
+            # if(is.na(startIx)) {
+            # if we arent filling zeroes we have to actually match
+            if(!fillZeroes) {
+                noMatch <- c(noMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+            startIx <- min(which(wavMap$start > timeRange[1]))
+            if(wavMap$start[startIx] > timeRange[2]) {
+                noMatch <- c(noMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+            # if fill zeroes, need to pre-pend by amount of zeroes here
+            if(fillZeroes) {
+                zeroBuff[1] <- as.numeric(difftime(wavMap$start[startIx], timeRange[1], units='secs'))
+            }
+            timeRange[1] <- wavMap$start[startIx]
+        }
+        endIx <- checkIn(timeRange[2], wavMap)
+        if(length(endIx) > 1) {
+            if(length(endIx) == 2 &&
+               diff(endIx) == 1 &&
+               wavMap$timeDiff[endIx[2]] < 0) {
+                endIx <- endIx[1]
+            } else {
+                multMatch <- c(multMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+        }
+        # if cant match, try undoing buffer then match
+        if(is.na(endIx)) {
+            # endIx <- checkIn(timeRange[2] - buffer[2], wavMap)
+            # if(is.na(endIx)) {
+            if(!fillZeroes) {
+                noMatch <- c(noMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+            # if fill zeroes, backfill by amount of zeroes here
+            endIx <- max(which(wavMap$end < timeRange[2]))
+            if(wavMap$end[endIx] < timeRange[1]) {
+                noMatch <- c(noMatch, names(allResult)[i])
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+            if(fillZeroes) {
+                zeroBuff[2] <- as.numeric(difftime(timeRange[2], wavMap$end[endIx], units='secs'))
+            }
+            timeRange[2] <- wavMap$end[endIx]
+        }
+        if(wavMap$fileGroup[startIx] != wavMap$fileGroup[endIx]) {
+            nonConsec <- c(nonConsec, names(allResult)[i])
+            if(isFALSE(fillZeroes)) {
+                if(progress) {
+                    setTxtProgressBar(pb, value=i)
+                }
+                next
+            }
+        }
+        if(any(!file.exists(wavMap$file[startIx:endIx]))) {
+            fileDNE <- c(fileDNE, names(allResult)[i])
+            if(progress) {
+                setTxtProgressBar(pb, value=i)
+            }
+            next
+        }
+        startTime <- as.numeric(difftime(timeRange[1], wavMap$start[startIx], units='secs'))
+        endTime <- as.numeric(difftime(timeRange[2], wavMap$start[endIx], units='secs'))
+        wavResult <- vector('list', length = endIx)
+        for(w in startIx:endIx) {
+            readStart <- 0
+            readEnd <- Inf
+            if(w == startIx) {
+                readStart <- startTime
+            }
+            if(w == endIx) {
+                readEnd <- endTime
+            }
+            wavResult[[w]] <- fastReadWave(wavMap$file[w], from = readStart,
+                                           to = readEnd)
+            nChannels <- ifelse(is.null(dim(wavResult[[w]])), 1, dim(wavResult[[w]])[1])
+            thisBits <- wavResult[[w]]$bits
+            thisSr <- wavResult[[w]]$rate
+            if(fillZeroes &&
+               w == startIx &&
+               zeroBuff[1] != 0) {
+                
+                thisZeroes <- matrix(0,
+                                     nrow=nChannels,
+                                     ncol=thisSr*zeroBuff[1])
+                attr(thisZeroes, 'rate') <- thisSr
+                attr(thisZeroes, 'bits') <- thisBits
+                class(thisZeroes) <- 'audioSample'
+                wavResult[[w]] <- bindAudioSample(thisZeroes, wavResult[[w]])
+            }
+            if(fillZeroes &&
+               w == endIx &&
+               zeroBuff[2] != 0) {
+                thisZeroes <- matrix(0,
+                                     nrow=nChannels,
+                                     ncol=thisSr*zeroBuff[2])
+                attr(thisZeroes, 'rate') <- thisSr
+                attr(thisZeroes, 'bits') <- thisBits
+                class(thisZeroes) <- 'audioSample'
+                wavResult[[w]] <- bindAudioSample(wavResult[[w]], thisZeroes)
+            }
+            if(fillZeroes &&
+               w != endIx &&
+               wavMap$timeDiff[w+1] > 0) {
+                thisZeroes <- matrix(0,
+                                     nrow=nChannels,
+                                     ncol=thisSr*wavMap$timeDiff[w+1])
+                attr(thisZeroes, 'rate') <- thisSr
+                attr(thisZeroes, 'bits') <- thisBits
+                class(thisZeroes) <- 'audioSample'
+                wavResult[[w]] <- bindAudioSample(wavResult[[w]], thisZeroes)
+            }
+        }
+        
+        wavResult <- wavResult[!sapply(wavResult, is.null)]
+        wavResult <- do.call(bindAudioSample, wavResult) # [, 1:min(2, ncol(wavResult))]
+        chanResult <- ifelse(is.null(dim(wavResult)), 1, dim(wavResult)[1])
+        chanIn <- channel <= chanResult
+        if(!any(chanIn)) {
+            noChan <- c(noChan, names(allResult)[i])
+            if(progress) {
+                setTxtProgressBar(pb, value = i)
+            }
+            next
+        }
+        if(!all(chanIn)) {
+            noChan <- c(noChan, names(allResult)[i])
+        }
+        if(chanResult != 1) {
+            wavResult <- wavResult[channel[chanIn], ]
+        }
+        allResult[[i]] <- FUN(wavResult, name=names(allResult)[i], time=timeRange, channel=channel[chanIn], ...)
+        
+        if(progress) {
+            setTxtProgressBar(pb, value=i)
+        }
+    }
+    isNull <- sapply(allResult, is.null)
+    allResult
+}
+
 bindAudioSample <- function(x, ...) {
     checkAllowed <- audioSampleEqual(x, ...)
     if(!all(checkAllowed)) {

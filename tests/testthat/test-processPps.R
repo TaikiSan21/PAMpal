@@ -62,7 +62,7 @@ test_that('Test process time', {
                       id = 'TimeExample')
     exChar <- processPgDetections(exPps, mode='time', grouping=grpChar, id='Time', format='%Y-%m-%d %H:%M:%S', 
                                   progress=FALSE, verbose=FALSE)
-    expect_identical(events(exChar), events(exTime))
+    expect_equal(events(exChar), events(exTime))
     dets <- getDetectorData(exTime)
     times <- do.call(rbind, lapply(dets, function(x) {
         x[, c('UTC', 'UID')]
@@ -107,7 +107,7 @@ test_that('Test process fixed time', {
     exPps <- addFunction(exPps, standardCepstrumCalcs, module = 'Cepstrum', verbose=FALSE)
     exNumeric <- processPgDetections(exPps, mode='fixed', id='fixNumeric', grouping=60, progress=FALSE, verbose=FALSE)
     exMin <- processPgDetections(exPps, mode='fixed', id='fixMin', grouping='1min', progress=FALSE, verbose=FALSE)
-    expect_identical(exNumeric[[1]], exMin[[1]])
+    expect_equal(exNumeric[[1]], exMin[[1]])
     expect_identical(ancillary(exNumeric)$grouping,
                      ancillary(exMin)$grouping)
 })

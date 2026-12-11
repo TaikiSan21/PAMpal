@@ -789,6 +789,12 @@ getDbData <- function(db, grouping=c('event', 'detGroup', 'clickTrain'), label=N
            'event' = {
                detTables <- grep('OfflineClicks', tables, value=TRUE)
                eventTables <- grep('OfflineEvents', tables, value=TRUE)
+               # check for pg203 update
+               if(length(detTables) == 0 ||
+                  length(eventTables) == 0) {
+                   eventTables <- findModuleNames(con, 'Click Detector')
+                   detTables <- paste0(eventTables, '_Children')
+               }
                # eventColumns <- c('UID', 'eventType', 'comment')
                if(is.null(label)) {
                    label <- 'eventType'
@@ -1298,6 +1304,9 @@ findModuleNames <- function(con, module='Detection Group Localiser') {
     }
     result <- distinct(result)
     result$name <- gsub(' ', '_', result$name)
+    if(module == 'Click Detector') {
+        result$name <- paste0(result$name, '_OfflineEvents')
+    }
     result$name[result$name %in% dbListTables(con)]
 }
 #' @importFrom lubridate period
